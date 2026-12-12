@@ -519,6 +519,135 @@ def run(n):
     assert res.time_complexity.startswith("Unknown")
 
 
+def test_unsupported_float_multiplier_range(analyzer, parser):
+    """range(n * 2.0) -> Unknown (float bound is rejected by range())"""
+    code = """
+def run(n):
+    count = 0
+    for _ in range(n * 2.0):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_float_exponent_range(analyzer, parser):
+    """range(n ** 2.0) -> Unknown (float exponent is rejected by range())"""
+    code = """
+def run(n):
+    count = 0
+    for _ in range(n ** 2.0):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_float_constant_term_range(analyzer, parser):
+    """range(n + 1.5) -> Unknown (float constant term is rejected by range())"""
+    code = """
+def run(n):
+    count = 0
+    for _ in range(n + 1.5):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_module_shadowed_len_range(analyzer, parser):
+    """range(len(a) + 1) with a module-level def len -> Unknown (not the builtin)"""
+    code = """
+def len(a):
+    return 999
+
+def run(a):
+    count = 0
+    for _ in range(len(a) + 1):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_parameter_shadowed_len_range(analyzer, parser):
+    """range(len(a) + 1) with len as a parameter -> Unknown (not the builtin)"""
+    code = """
+def run(len, a):
+    count = 0
+    for _ in range(len(a) + 1):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_assigned_len_range(analyzer, parser):
+    """range(len(a) + 1) with len rebound locally -> Unknown (not the builtin)"""
+    code = """
+def run(a):
+    len = lambda x: 0
+    count = 0
+    for _ in range(len(a) + 1):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_nested_shadowed_len_range(analyzer, parser):
+    """range(len(a) + 1) with a nested def len -> Unknown (not the builtin)"""
+    code = """
+def run(a):
+    def len(x):
+        return 0
+    count = 0
+    for _ in range(len(a) + 1):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
+def test_unsupported_shadowed_len_bare_bound_range(analyzer, parser):
+    """range(len(a)) with a module-level def len -> Unknown (not the builtin)"""
+    code = """
+def len(a):
+    return 999
+
+def run(a):
+    count = 0
+    for _ in range(len(a)):
+        count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
 def test_syntax_error_handling(parser):
     invalid_code = "def broken_func(:\n    return 42"
     tree, err = parser.parse_code(invalid_code)

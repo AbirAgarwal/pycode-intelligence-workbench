@@ -289,6 +289,22 @@ class LoopAnalyzer:
                 # From here on, `bound_arg` is the argument whose size bounds the iteration count
                 bound_arg = bound
 
+                # range() rejects non-integer arguments; a float/complex
+                # constant anywhere in the bounding expression (e.g.
+                # range(n * 2.0)) cannot be a valid iteration bound.
+                if any(
+                    isinstance(part, ast.Constant) and isinstance(part.value, (float, complex))
+                    for part in ast.walk(bound_arg)
+                ):
+                    return (
+                        "unknown",
+                        "Unknown",
+                        f"Range bound '{iterable_str}' uses a non-integer constant; growth cannot be classified statically.",
+                        iterable_str,
+                        False,
+                        1.0,
+                    )
+
                 # Check if bound_arg depends on an outer loop variable
                 dep_var, dep_deg = self._check_outer_var_dependence(bound_arg, outer_vars)
                 if dep_var:
@@ -334,6 +350,18 @@ class LoopAnalyzer:
                         reasoning = f"Range loop running {expr} times."
                     return (expr, big_o, reasoning, iterable_str, False, degree)
 
+                # A bare call bound is linear only for a proven-builtin
+                # len(<name>); any other call form is unproven.
+                if isinstance(bound_arg, ast.Call) and not self._is_proven_len_call(bound_arg):
+                    return (
+                        "unknown",
+                        "Unknown",
+                        f"Range bound '{iterable_str}' calls a function whose cost is not proven linear; growth cannot be classified statically.",
+                        iterable_str,
+                        False,
+                        1.0,
+                    )
+
                 # Non-arithmetic bound (range(k), range(len(arr))):
                 # preserve the original symbolic linear fallback.
                 symbol = self._extract_symbol(bound_arg)
@@ -350,6 +378,23 @@ class LoopAnalyzer:
             return "constant", "O(1)", "Iterating over constant collection.", iterable_str, False, 0.0
 
         return "n", "O(n)", f"Iterating over elements of collection '{symbol}'.", iterable_str, False, 1.0
+
+    def _is_proven_len_call(self, node: ast.AST) -> bool:
+        """True only for len(<name>) where `len` still refers to the builtin.
+
+        A locally rebound `len` (parameter, assignment, nested/module-level
+        def, import) is a user callable with arbitrary cost, so it must not
+        receive the builtin's proven-linear classification.
+        """
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and "len" not in self._shadowed_names
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Name)
+        )
 
     def _classify_stop_expr(self, node: ast.AST) -> Optional[Tuple[str, str, float]]:
         """Return (bound_symbol, big_o, dependent_degree) or None if growth cannot be established.
@@ -376,7 +421,9 @@ class LoopAnalyzer:
         operators), so the caller can report an explicit Unknown.
         """
         if isinstance(node, ast.Constant):
-            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            # range() requires integer arguments; float/complex constants
+            # (e.g. n * 2.0) are TypeErrors at runtime, never valid bounds.
+            if isinstance(node.value, bool) or not isinstance(node.value, int):
                 return None
             return {(): node.value} if node.value != 0 else {}
 
@@ -384,16 +431,12 @@ class LoopAnalyzer:
             return {((("var", node.id), 1),): 1}
 
         if isinstance(node, ast.Call):
-            # Only len(<name>) has a statically proven linear bound. Every
-            # other call is unproven and must remain Unknown.
-            if (
-                isinstance(node.func, ast.Name)
-                and node.func.id == "len"
-                and len(node.args) == 1
-                and not node.keywords
-                and isinstance(node.args[0], ast.Name)
-            ):
-                return {((("len", node.args[0].id), 1),): 1}
+            # Only a proven-builtin len(<name>) has a statically proven
+            # linear bound. Every other call is unproven -> Unknown.
+            if self._is_proven_len_call(node):
+                arg = node.args[0]
+                assert isinstance(arg, ast.Name)
+                return {((("len", arg.id), 1),): 1}
             return None
 
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -443,9 +486,9 @@ class LoopAnalyzer:
             if not isinstance(node.left, ast.Name) or not isinstance(node.right, ast.Constant):
                 return None
             exp_val = node.right.value
-            if isinstance(exp_val, bool) or not isinstance(exp_val, (int, float)) or exp_val < 0:
+            if isinstance(exp_val, bool) or not isinstance(exp_val, int) or exp_val < 0:
                 return None
-            exponent = self._normalize_stop_exponent(exp_val)
+            exponent = exp_val
             if exponent == 0:
                 return {(): 1}
             return {((("var", node.left.id), exponent),): 1}
@@ -851,6 +894,8 @@ class LoopAnalyzer:
             for node in iter_scope_nodes(list(tree.body) if isinstance(tree, (ast.FunctionDef, ast.AsyncFunctionDef)) else [tree.body]):
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                     shadowed.add(node.id)
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    shadowed.add(node.name)
                 elif isinstance(node, ast.Import):
                     for alias in node.names:
                         shadowed.add(alias.asname or alias.name.split('.')[0])
@@ -858,13 +903,17 @@ class LoopAnalyzer:
                     for alias in node.names:
                         shadowed.add(alias.asname or alias.name)
 
-        if module_tree is not None:
-            cache_key = id(module_tree)
+        effective_module = module_tree
+        if effective_module is None and isinstance(tree, ast.Module):
+            effective_module = tree
+
+        if effective_module is not None:
+            cache_key = id(effective_module)
             if cache_key in self._module_shadow_cache:
                 shadowed.update(self._module_shadow_cache[cache_key])
             else:
                 module_shadowed: Set[str] = set()
-                for node in iter_scope_nodes(module_tree.body):
+                for node in iter_scope_nodes(effective_module.body):
                     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                         module_shadowed.add(node.id)
                     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
