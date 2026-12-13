@@ -1856,6 +1856,25 @@ class CostComposer:
 
         if fname in ("min", "max", "sum"):
             if call and call.args:
+                if any(isinstance(a, ast.Starred) for a in call.args) or any(kw.arg is None for kw in call.keywords):
+                    return (
+                        ComplexityClass.unknown(f"dynamic argument expansion in {fname}()"),
+                        False,
+                        f"{fname}() with starred/unpacked arguments has unresolved arity",
+                    )
+                if fname in ("min", "max") and len(call.args) >= 2:
+                    key_kw = next((kw.value for kw in call.keywords if kw.arg == "key"), None)
+                    if key_kw is not None and not (isinstance(key_kw, ast.Constant) and key_kw.value is None):
+                        return (
+                            ComplexityClass.unknown(f"unproven key callback in {fname}()"),
+                            False,
+                            f"Fixed-arity {fname}() with non-None key callback has unresolved key() cost",
+                        )
+                    return (
+                        ComplexityClass.constant(),
+                        True,
+                        f"Fixed-arity {fname}() over {len(call.args)} scalar arguments evaluates in O(1)",
+                    )
                 arg = call.args[0]
                 if isinstance(arg, (ast.GeneratorExp, ast.ListComp)):
                     elt_cost = ComplexityClass.constant()
@@ -2003,13 +2022,29 @@ class CostComposer:
 
             return include_arguments(ComplexityClass.constant(), f"Self or mutual recursive call to '{site.callee_name}'")
 
-        if site.callee_name in BUILTIN_OPERATIONS or site.callee_name in BUILTIN_COST_MODEL:
+        is_super_call = bool(
+            site.call_node
+            and self.index.is_canonical_builtin_super_call(
+                site.caller_id, site.call_node
+            )
+        )
+
+        # Resolve built-in functions without misclassifying super() calls.
+        if not is_super_call and (
+            site.callee_name in BUILTIN_OPERATIONS
+            or site.callee_name in BUILTIN_COST_MODEL
+        ):
             cost, valid, description = self._resolve_builtin_function_cost(site)
             if not valid:
                 return cost, False, description
             return include_arguments(cost, description)
 
-        if site.call_node and isinstance(site.call_node.func, ast.Attribute):
+        # Resolve standard container methods.
+        if (
+            not is_super_call
+            and site.call_node
+            and isinstance(site.call_node.func, ast.Attribute)
+        ):
             method_name = site.call_node.func.attr
             caller_info = self.index.functions.get(site.caller_id)
             cost, valid, description = self._resolve_container_method_cost(
@@ -2020,7 +2055,10 @@ class CostComposer:
             if method_name == "clear":
                 return cost, False, description
 
-        if site.callee_name in BUILTIN_METHOD_COST_MODEL:
+        if (
+            not is_super_call
+            and site.callee_name in BUILTIN_METHOD_COST_MODEL
+        ):
             return include_arguments(
                 BUILTIN_METHOD_COST_MODEL[site.callee_name],
                 f"Standard container method '{site.callee_name}'",
