@@ -480,6 +480,19 @@ class ComplexityAnalyzer:
         current_depth = 1 + max_child_depth
         patterns.append(f"Nested loop structure (depth {current_depth})")
 
+        # An unknown nested bound makes the whole nest unproven; it must
+        # propagate instead of being masked by the outer loop's class.
+        if any(c_class.category == "unknown" for c_class, *_rest in child_results):
+            patterns.append("Nested loop with unknown iteration bound")
+            return (
+                ComplexityClass.unknown("Unknown loop bound"),
+                current_depth,
+                node.reasoning or "Nested loop bound cannot be established statically.",
+                patterns,
+                "MEDIUM",
+                evidence,
+            )
+
         # Check dependent bound combination:
         # e.g., outer is O(n), inner is dependent on outer var i:
         # sum_(i=0)^n i = O(n²)

@@ -102,6 +102,8 @@ class LoopAnalyzer:
         self._shadowed_names: Set[str] = set()
         self._module_shadow_cache: Dict[int, Set[str]] = {}
         self._scope_shadow_cache: Dict[int, Set[str]] = {}
+        self._len_is_bound_anywhere: bool = False
+        self._len_binding_cache: Dict[int, bool] = {}
 
     def analyze(self, tree: ast.AST, skip_nested_functions: bool = False, module_tree: Optional[ast.Module] = None) -> List[LoopInfo]:
         self.loops = []
@@ -118,6 +120,12 @@ class LoopAnalyzer:
         else:
             self._shadowed_names = self._collect_shadowed_names(tree, module_tree)
             self._scope_shadow_cache[scope_key] = set(self._shadowed_names)
+
+        len_root = module_tree if module_tree is not None else tree
+        len_key = id(len_root)
+        if len_key not in self._len_binding_cache:
+            self._len_binding_cache[len_key] = self._collect_len_binding(len_root)
+        self._len_is_bound_anywhere = self._len_binding_cache[len_key]
 
         self._traverse(tree, current_parent=None, current_depth=1, outer_vars=[], skip_nested_functions=skip_nested_functions)
         return self.loops
@@ -391,6 +399,7 @@ class LoopAnalyzer:
             and isinstance(node.func, ast.Name)
             and node.func.id == "len"
             and "len" not in self._shadowed_names
+            and not self._len_is_bound_anywhere
             and len(node.args) == 1
             and not node.keywords
             and isinstance(node.args[0], ast.Name)
@@ -878,6 +887,30 @@ class LoopAnalyzer:
             names = [elt.id for elt in target.elts if isinstance(elt, ast.Name)]
             return ", ".join(names) if names else "item"
         return "item"
+
+    @staticmethod
+    def _collect_len_binding(root: ast.AST) -> bool:
+        """True if `len` is bound anywhere under `root` (any scope).
+
+        Provenance for the builtin `len` must consider enclosing scopes: a
+        `len` rebound in an outer function is captured by inner functions,
+        and scope-local collection cannot see it. Any binding anywhere in
+        the analyzed root therefore disqualifies the builtin proof.
+        """
+        for node in ast.walk(root):
+            if isinstance(node, ast.Name) and node.id == "len" and isinstance(node.ctx, ast.Store):
+                return True
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "len":
+                return True
+            if isinstance(node, ast.arg) and node.arg == "len":
+                return True
+            if isinstance(node, ast.Import):
+                if any((alias.asname or alias.name.split(".")[0]) == "len" for alias in node.names):
+                    return True
+            if isinstance(node, ast.ImportFrom):
+                if any((alias.asname or alias.name) == "len" for alias in node.names):
+                    return True
+        return False
 
     def _collect_shadowed_names(self, tree: ast.AST, module_tree: Optional[ast.Module]) -> Set[str]:
         shadowed: Set[str] = set()

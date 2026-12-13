@@ -648,6 +648,44 @@ def run(a):
     assert res.time_complexity.startswith("Unknown")
 
 
+def test_unsupported_closure_shadowed_len_range(parser):
+    """range(len(a) + 1) with len rebound in the enclosing scope -> Unknown bound"""
+    from app.analyzers.loop_analyzer import LoopAnalyzer
+
+    code = """
+def outer():
+    len = lambda a: 0
+    def inner(a):
+        count = 0
+        for _ in range(len(a) + 1):
+            count += 1
+        return count
+    return inner
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    loops = LoopAnalyzer().analyze(tree)
+    assert loops
+    assert loops[0].bound_symbol == "unknown"
+    assert loops[0].complexity_class == "Unknown"
+
+
+def test_nested_float_dependent_bound_unknown_range(analyzer, parser):
+    """Outer linear loop with an inner float bound -> Unknown overall"""
+    code = """
+def run(n):
+    count = 0
+    for i in range(n):
+        for _ in range(i * 2.0):
+            count += 1
+    return count
+"""
+    tree, err = parser.parse_code(code)
+    assert err is None
+    res = analyzer.analyze(tree)
+    assert res.time_complexity.startswith("Unknown")
+
+
 def test_syntax_error_handling(parser):
     invalid_code = "def broken_func(:\n    return 42"
     tree, err = parser.parse_code(invalid_code)
