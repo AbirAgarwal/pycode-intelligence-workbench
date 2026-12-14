@@ -526,6 +526,38 @@ class TestFStringEmptyConstantNormalization:
         assert m.total_operands == 2
         assert 'lit:str:""' not in m.operand_inventory
 
+    def test_synthetic_empty_constant_shape_is_skipped_on_any_version(self, analyzer):
+        """Inject the CPython 3.12 PEP 701 AST shape on every Python version.
+
+        The CI matrix (3.11/3.13/3.14) never emits trailing empty-string
+        Constants in f-string format specs, so a parser-produced tree cannot
+        exercise the skip there. Synthesize that exact shape by appending
+        empty Constants to the format-spec and outer JoinedStr values, then
+        assert the inventory is identical to the clean parse.
+        """
+        code = """def f():
+    f"{value:{width}}" """
+        tree = ast.parse(code)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FormattedValue) and isinstance(node.format_spec, ast.JoinedStr):
+                empty = ast.copy_location(ast.Constant(value=""), node.format_spec)
+                node.format_spec.values.append(empty)
+            if isinstance(node, ast.JoinedStr):
+                empty = ast.copy_location(ast.Constant(value=""), node)
+                node.values.append(empty)
+
+        scopes = discover_scopes(tree)
+        f_scope = get_scope_by_id(scopes, "f@1")
+        m = analyzer.analyze(f_scope)
+
+        assert m.operand_inventory == {
+            "id:value": 1,
+            "id:width": 1,
+        }
+        assert m.distinct_operands == 2
+        assert m.total_operands == 2
+        assert 'lit:str:""' not in m.operand_inventory
+
 
 # ==============================================================================
 # Group 2: Mandatory Generic Class Ownership Fixture (Container[T])
