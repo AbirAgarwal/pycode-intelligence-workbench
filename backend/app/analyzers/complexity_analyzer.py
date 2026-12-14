@@ -11,6 +11,7 @@ from app.analyzers.function_index import FunctionIndex
 from app.analyzers.call_graph import CallGraph
 from app.analyzers.cost_composer import CostComposer, FunctionCost
 from app.analyzers.metrics_pipeline import UnifiedMetricsPipeline
+from app.analyzers.provenance import collect_analysis_provenance
 from app.schemas.analysis import (
     AnalyzeResponse,
     CodeStatistics,
@@ -150,6 +151,7 @@ class ComplexityAnalyzer:
 
         known_time_comp = chosen_cost.known_time_complexity or (time_comp if analysis_complete else "O(1)")
         known_space_comp = chosen_cost.known_space_complexity or space_comp
+        provenance = collect_analysis_provenance()
 
         return AnalyzeResponse(
             success=(confidence != "UNSUPPORTED"),
@@ -186,6 +188,7 @@ class ComplexityAnalyzer:
             call_graph=call_graph.to_dict(),
             scope_metrics=scope_metrics,
             project_metrics=project_metrics,
+            provenance=provenance,
         )
 
     def _compute_complexities(
