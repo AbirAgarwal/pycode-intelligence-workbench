@@ -282,3 +282,25 @@ def test_preparse_nesting_detects_excessive_fstring_expression_nesting(parser, m
     assert err is not None
     assert called is False
     assert "bracket nesting depth" in err.message.lower()
+
+
+def test_preparse_nesting_ignores_fstring_format_spec_brackets(parser):
+    from app.core.config import settings
+
+    limit = settings.MAX_BRACKET_NESTING
+    # Format specifications after top-level ':' are literal text, not Python expressions
+    fmt_fstring = (
+        "value = 42\n"
+        'msg = f"{value:' + ("(" * (limit + 20)) + (")" * (limit + 20)) + '}"\n'
+        'conv = f"{(value + 1)!r:' + ("(" * (limit + 20)) + (")" * (limit + 20)) + '}"\n'
+    )
+    tree, err = parser.parse_code(fmt_fstring)
+    assert err is None
+    assert tree is not None
+
+    # Dynamic nested replacement expression inside a format spec must still be checked
+    nested_over = 'value = 42\nmsg = f"{value:{' + ("(" * limit) + "1" + (")" * limit) + '}}"'
+    tree, err = parser.parse_code(nested_over)
+    assert tree is None
+    assert err is not None
+    assert "bracket nesting depth" in err.message.lower()

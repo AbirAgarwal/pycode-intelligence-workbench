@@ -20,6 +20,90 @@ class SafeASTParser:
     MAX_AST_DEPTH: int = 200
 
     @staticmethod
+    def _scan_fstring_field(body: str, open_brace_idx: int) -> tuple[list[str], int]:
+        """Scan a single f-string replacement field `{expr[!conv][:format_spec]}`.
+
+        Returns `(expressions, next_index)` where `expressions` excludes any
+        literal format specification text after a top-level `:`, while still
+        extracting nested replacement expressions inside dynamic format specs.
+        """
+        n = len(body)
+        i = open_brace_idx + 1
+        start = i
+        expr_end: Optional[int] = None
+        brace_depth = 1
+        paren_depth = 0
+        in_quote: Optional[str] = None
+        in_format_spec = False
+        nested_expressions: list[str] = []
+
+        while i < n and brace_depth > 0:
+            c = body[i]
+            if in_format_spec:
+                if c == "{":
+                    nested, i = SafeASTParser._scan_fstring_field(body, i)
+                    nested_expressions.extend(nested)
+                    continue
+                if c == "}":
+                    brace_depth -= 1
+                    i += 1
+                    continue
+                i += 1
+                continue
+
+            if in_quote:
+                if c == "\\":
+                    i += 2
+                    continue
+                if body.startswith(in_quote, i):
+                    i += len(in_quote)
+                    in_quote = None
+                    continue
+                i += 1
+            else:
+                if body.startswith(("'''", '"""'), i):
+                    in_quote = body[i : i + 3]
+                    i += 3
+                elif c in ("'", '"'):
+                    in_quote = c
+                    i += 1
+                elif c in ("(", "["):
+                    paren_depth += 1
+                    i += 1
+                elif c in (")", "]"):
+                    if paren_depth > 0:
+                        paren_depth -= 1
+                    i += 1
+                elif c == "{":
+                    brace_depth += 1
+                    i += 1
+                elif c == "}":
+                    brace_depth -= 1
+                    if brace_depth == 0:
+                        end = expr_end if expr_end is not None else i
+                        return [body[start:end], *nested_expressions], i + 1
+                    i += 1
+                elif c == ":" and brace_depth == 1 and paren_depth == 0:
+                    if expr_end is None:
+                        expr_end = i
+                    in_format_spec = True
+                    i += 1
+                elif (
+                    c == "!"
+                    and brace_depth == 1
+                    and paren_depth == 0
+                    and body[i + 1 : i + 2] in ("r", "s", "a")
+                    and (i + 2 >= n or body[i + 2] in (":", "}", " ", "\t"))
+                ):
+                    if expr_end is None:
+                        expr_end = i
+                    i += 2
+                else:
+                    i += 1
+
+        return nested_expressions, i
+
+    @staticmethod
     def _extract_fstring_expressions(token_text: str) -> list[str]:
         """Extract replacement expression substrings from a pre-PEP-701 f-string literal."""
         quote_idx = -1
@@ -48,39 +132,8 @@ class SafeASTParser:
                 if i + 1 < n and body[i + 1] == "{":
                     i += 2
                     continue
-                # Scan replacement field {...} respecting nested braces and inner quotes
-                i += 1
-                start = i
-                brace_depth = 1
-                in_quote: Optional[str] = None
-                while i < n and brace_depth > 0:
-                    c = body[i]
-                    if in_quote:
-                        if c == "\\":
-                            i += 2
-                            continue
-                        if body.startswith(in_quote, i):
-                            i += len(in_quote)
-                            in_quote = None
-                            continue
-                        i += 1
-                    else:
-                        if body.startswith(("'''", '"""'), i):
-                            in_quote = body[i : i + 3]
-                            i += 3
-                        elif c in ("'", '"'):
-                            in_quote = c
-                            i += 1
-                        elif c == "{":
-                            brace_depth += 1
-                            i += 1
-                        elif c == "}":
-                            brace_depth -= 1
-                            if brace_depth == 0:
-                                expressions.append(body[start:i])
-                            i += 1
-                        else:
-                            i += 1
+                field_exprs, i = SafeASTParser._scan_fstring_field(body, i)
+                expressions.extend(field_exprs)
             elif ch == "}" and i + 1 < n and body[i + 1] == "}":
                 i += 2
             else:
