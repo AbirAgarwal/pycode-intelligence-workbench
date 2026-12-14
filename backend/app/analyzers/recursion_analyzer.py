@@ -2,15 +2,13 @@ import ast
 from typing import Dict, Any, List, Optional, Tuple, Set
 from app.analyzers.complexity_classes import ComplexityClass
 from app.analyzers.function_index import (
+    FunctionIndex,
     _extract_parameters,
     _function_annotations,
     annotations_evaluated_eagerly,
     iter_execution_nodes,
     iter_scope_nodes,
 )
-from app.analyzers.recurrence_solver import RecurrenceRelation, RecurrenceSolver
-from app.analyzers.function_index import iter_execution_nodes
-from app.analyzers.function_index import FunctionIndex, iter_execution_nodes
 from app.analyzers.operation_analyzer import _constant_int_value
 from app.analyzers.recurrence_solver import LoopBranching, RecurrenceRelation, RecurrenceSolver
 
@@ -131,8 +129,11 @@ class RecursionAnalyzer:
 
         # 3. Check for memoization (e.g. @functools.cache, @functools.lru_cache, or memo[key] dictionary usage)
         has_memoization, state_space, is_bounded_cache = self._detect_memoization(
-            func_node, param_names, worst_case_branches, eager_annotations=eager
-            func_node, param_names, worst_case_branches, function_index=function_index
+            func_node,
+            param_names,
+            worst_case_branches,
+            eager_annotations=eager,
+            function_index=function_index,
         )
 
         # 4. Check if any recursive call is enclosed inside a loop (e.g. for i in range(n): f(n-1))
@@ -676,70 +677,6 @@ class RecursionAnalyzer:
         )
         eager = annotations_evaluated_eagerly(module_node) if isinstance(module_node, ast.Module) else True
 
-        for stmt in func_node.body:
-            # 1. Explicit deletion: del x, y
-            if isinstance(stmt, ast.Delete):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        var_to_allocs.pop(target.id, None)
-
-            # 2. Assignment: target = value
-            elif isinstance(stmt, ast.Assign):
-                # Heap store: obj.attr = x or container[i] = x
-                is_heap_store = any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in stmt.targets)
-                if is_heap_store:
-                    for child in ast.walk(stmt.value):
-                        if isinstance(child, ast.Name) and child.id in var_to_allocs:
-                            escaped_allocs.update(var_to_allocs[child.id])
-                else:
-                    alloc_info = self._evaluate_allocation_node(stmt.value, func_name=func_name)
-                    if alloc_info:
-                        aid = next_alloc_id
-                        next_alloc_id += 1
-                        allocations[aid] = alloc_info.cost
-                        alloc_metadata[aid] = alloc_info
-                        for t in stmt.targets:
-                            if isinstance(t, ast.Name):
-                                var_to_allocs[t.id] = {aid}
-                    elif isinstance(stmt.value, ast.Name) and stmt.value.id in var_to_allocs:
-                        # Direct or chained aliasing: alias = source
-                        src_allocs = set(var_to_allocs[stmt.value.id])
-                        for t in stmt.targets:
-                            if isinstance(t, ast.Name):
-                                var_to_allocs[t.id] = set(src_allocs)
-                    else:
-                        # Reassignment to other value / None / literal
-                        for t in stmt.targets:
-                            if isinstance(t, ast.Name):
-                                var_to_allocs.pop(t.id, None)
-
-            # 3. Annotated assignment: target: Type = value
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value:
-                if isinstance(stmt.target, (ast.Attribute, ast.Subscript)):
-                    for child in ast.walk(stmt.value):
-                        if isinstance(child, ast.Name) and child.id in var_to_allocs:
-                            escaped_allocs.update(var_to_allocs[child.id])
-                else:
-                    alloc_info = self._evaluate_allocation_node(stmt.value, func_name=func_name)
-                    if alloc_info and isinstance(stmt.target, ast.Name):
-                        aid = next_alloc_id
-                        next_alloc_id += 1
-                        allocations[aid] = alloc_info.cost
-                        alloc_metadata[aid] = alloc_info
-                        var_to_allocs[stmt.target.id] = {aid}
-                    elif isinstance(stmt.value, ast.Name) and stmt.value.id in var_to_allocs and isinstance(stmt.target, ast.Name):
-                        var_to_allocs[stmt.target.id] = set(var_to_allocs[stmt.value.id])
-                    elif isinstance(stmt.target, ast.Name):
-                        var_to_allocs.pop(stmt.target.id, None)
-
-            # 4. Global / Nonlocal
-            elif isinstance(stmt, (ast.Global, ast.Nonlocal)):
-                for name in stmt.names:
-                    if name in var_to_allocs:
-                        escaped_allocs.update(var_to_allocs[name])
-
-            # 5. Method and external calls: container appends or unknown function invocations
-            for child in iter_execution_nodes([stmt], scope="function", eager_annotations=eager):
         def _process_call_expr(expr: Optional[ast.AST]) -> None:
             if expr is None:
                 return

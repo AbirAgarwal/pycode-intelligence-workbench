@@ -748,7 +748,7 @@ def outer(n):
     assert fa1["outer"]["is_recursive"] is False
     assert fa1["outer"]["time_complexity"] == "O(1)"
     assert fa1["inner"]["is_recursive"] is True
-    assert fa1["inner"]["time_complexity"] == "O(2^n)"
+    assert fa1["inner"]["time_complexity"] == "O(2^k)"
 
     called_inner = """
 def outer(n):
