@@ -450,10 +450,15 @@ class ComplexityAnalyzer:
             evidence.append(node.reasoning or "Asynchronous iteration cardinality cannot be determined statically.")
             conf = "MEDIUM"
         else:
-            var_name = node.bound_symbol if node.bound_symbol in ("m", "k", "W") else "n"
-            current_class = ComplexityClass.linear(var_name)
+            if node.dependent_degree > 1:
+                current_class = ComplexityClass.polynomial(node.dependent_degree)
+            elif "*" in node.bound_symbol:
+                current_class = ComplexityClass.multi_variable(node.bound_symbol)
+            else:
+                var_name = node.bound_symbol if node.bound_symbol in ("m", "k", "W") else "n"
+                current_class = ComplexityClass.linear(var_name)
             patterns.append(f"Loop bounded by {node.bound_symbol}")
-            evidence.append(f"Iteration bounded linearly by '{node.bound_symbol}'.")
+            evidence.append(f"Iteration bounded by '{node.bound_symbol}' ({node.complexity_class}).")
 
         # If no nested children
         if not node.children:
@@ -477,6 +482,19 @@ class ComplexityAnalyzer:
 
         current_depth = 1 + max_child_depth
         patterns.append(f"Nested loop structure (depth {current_depth})")
+
+        # An unknown nested bound makes the whole nest unproven; it must
+        # propagate instead of being masked by the outer loop's class.
+        if any(c_class.category == "unknown" for c_class, *_rest in child_results):
+            patterns.append("Nested loop with unknown iteration bound")
+            return (
+                ComplexityClass.unknown("Unknown loop bound"),
+                current_depth,
+                node.reasoning or "Nested loop bound cannot be established statically.",
+                patterns,
+                "MEDIUM",
+                evidence,
+            )
 
         # Check dependent bound combination:
         # e.g., outer is O(n), inner is dependent on outer var i:
