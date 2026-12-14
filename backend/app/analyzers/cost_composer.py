@@ -1144,6 +1144,30 @@ class CostComposer:
 
         return total_loop_cost, reasoning
 
+    def _is_unannotated_parameter(
+        self, node: Optional[ast.AST], scope: Optional[ast.AST]
+    ) -> bool:
+        """Identify an unannotated parameter in the current function."""
+        if not isinstance(node, ast.Name) or not isinstance(
+            scope, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            return False
+
+        parameters = (
+            list(scope.args.posonlyargs)
+            + list(scope.args.args)
+            + list(scope.args.kwonlyargs)
+        )
+        if scope.args.vararg is not None:
+            parameters.append(scope.args.vararg)
+        if scope.args.kwarg is not None:
+            parameters.append(scope.args.kwarg)
+
+        return any(
+            parameter.arg == node.id and parameter.annotation is None
+            for parameter in parameters
+        )
+
     def _known_scalar_type(self, node: Optional[ast.AST], scope: Optional[ast.AST]) -> str:
         """Conservatively identify primitive scalar types without executing user code."""
         if node is None:
@@ -1167,7 +1191,7 @@ class CostComposer:
             # Variables introduced by range(...) loops are integers,
             # provided the built-in range name has not been rebound.
             if scope is not None and not _name_is_rebound(scope, "range"):
-                for statement in ast.walk(scope):
+                for statement in iter_scope_nodes(scope.body):
                     if (
                         isinstance(statement, (ast.For, ast.AsyncFor))
                         and isinstance(statement.target, ast.Name)
@@ -1212,7 +1236,7 @@ class CostComposer:
             # Accept only names whose assignments all use primitive literals.
             assigned_types = []
             if scope is not None:
-                for statement in ast.walk(scope):
+                for statement in iter_scope_nodes(scope.body):
                     if isinstance(statement, ast.Assign) and any(
                         isinstance(target, ast.Name) and target.id == node.id
                         for target in statement.targets
@@ -1251,6 +1275,10 @@ class CostComposer:
                 return "str"
             if isinstance(node.op, ast.Mult):
                 if (left == "str" and right == "int") or (right == "str" and left == "int"):
+                    return "str"
+                if left == "str" and self._is_unannotated_parameter(node.right, scope):
+                    return "str"
+                if right == "str" and self._is_unannotated_parameter(node.left, scope):
                     return "str"
             return "unknown"
 
@@ -1318,9 +1346,17 @@ class CostComposer:
             left_type = self._known_scalar_type(node.left, scope)
             right_type = self._known_scalar_type(node.right, scope)
             if left_type == "str" or right_type == "str":
+                unannotated_multiplier = (
+                    left_type == "str"
+                    and self._is_unannotated_parameter(node.right, scope)
+                ) or (
+                    right_type == "str"
+                    and self._is_unannotated_parameter(node.left, scope)
+                )
                 if not (
                     (left_type == "str" and right_type == "int")
                     or (right_type == "str" and left_type == "int")
+                    or unannotated_multiplier
                 ):
                     return (
                         ComplexityClass.unknown("unproven string repetition operands"),
@@ -1339,6 +1375,27 @@ class CostComposer:
                 return linear, linear, True, "String repetition creates an input-sized temporary string"
 
         return ComplexityClass.constant(), ComplexityClass.constant(), True, ""
+
+    def _iter_eager_argument_nodes(self, node: ast.AST):
+        """Yield nodes evaluated immediately when an argument expression is evaluated."""
+        if isinstance(node, ast.Lambda):
+            # Lambda bodies are deferred; defaults are evaluated at creation time.
+            for default in node.args.defaults:
+                yield from self._iter_eager_argument_nodes(default)
+            for default in node.args.kw_defaults:
+                if default is not None:
+                    yield from self._iter_eager_argument_nodes(default)
+            return
+
+        if isinstance(node, ast.GeneratorExp):
+            # Only the outermost iterable is evaluated when the generator is created.
+            if node.generators:
+                yield from self._iter_eager_argument_nodes(node.generators[0].iter)
+            return
+
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from self._iter_eager_argument_nodes(child)
 
     def _evaluate_call_argument_profile(
         self, call_node: Optional[ast.Call], caller_id: str
@@ -1361,7 +1418,7 @@ class CostComposer:
         reasons = []
 
         for expression in expressions:
-            for child in ast.walk(expression):
+            for child in self._iter_eager_argument_nodes(expression):
                 if isinstance(child, (ast.BinOp, ast.JoinedStr)):
                     child_time, child_space, child_complete, reason = (
                         self._argument_string_cost(child, scope)
@@ -1372,7 +1429,6 @@ class CostComposer:
                         complete = False
                     if reason:
                         reasons.append(reason)
-
 
         return time_cost, space_cost, complete, "; ".join(dict.fromkeys(reasons))
 
