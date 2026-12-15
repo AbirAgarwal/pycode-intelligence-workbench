@@ -290,6 +290,15 @@ describe('Command Parser Tests', () => {
       rawLine: '/assign'
     });
   });
+  test('does not close a backtick fence with a tilde delimiter', () => {
+    const body = '```bash\n/claim\n~~~\n/assign';
+    assert.equal(parseCommand(body), null);
+  });
+
+  test('does not close a tilde fence with a backtick delimiter', () => {
+    const body = '~~~bash\n/claim\n```\n/assign';
+    assert.equal(parseCommand(body), null);
+  });
 
   test('ignores commands inside an unclosed fenced code block', () => {
     const body = '~~~bash\n/claim';
